@@ -1,0 +1,16 @@
+# Config parsing
+pyhocon>=0.3.61
+pyyaml>=6.0
+
+# Testing inside the container
+pytest>=8.0
+
+# Operators used by built-in task types (most ship with the official image already)
+apache-airflow-providers-common-sql
+apache-airflow-providers-http
+
+# Add the providers your pipelines need, then:  docker compose build
+# apache-airflow-providers-postgres
+# apache-airflow-providers-snowflake
+# apache-airflow-providers-databricks
+# apache-airflow-providers-amazon

@@ -1,0 +1,63 @@
+{
+  "dag": {
+    "dag_id": "customer_ingest",
+    "description": "JSON example: dependency chains, foreach over objects, runtime task mapping, env vars, triggering another DAG",
+    "schedule": "@daily",
+    "start_date": "2026-12-01",
+    "tags": ["customer", "json-example"],
+    "default_args": { "retries": 1, "retry_delay": "2m" }
+  },
+
+  "task_defaults": { "owner": "customer-team" },
+
+  "tasks": {
+    "start": { "type": "empty" },
+
+    "pull_source": {
+      "type": "bash",
+      "foreach": {
+        "as": "src",
+        "items": [
+          { "name": "crm", "conn": "crm_postgres" },
+          { "name": "web", "conn": "web_mysql" },
+          { "name": "app", "conn": "app_mongo" }
+        ]
+      },
+      "bash_command": "echo 'Pulling [[src.name]] via connection [[src.conn]] for {{ ds }}'"
+    },
+
+    "discover_regions": {
+      "type": "python",
+      "python_callable": "callables.common.list_items",
+      "op_kwargs": { "items": [ { "name": "north" }, { "name": "south" }, { "name": "east" }, { "name": "west" } ] }
+    },
+
+    "ingest_region": {
+      "type": "python",
+      "python_callable": "callables.common.process_item",
+      "expand": { "op_kwargs": "xcom:discover_regions" }
+    },
+
+    "merge": {
+      "template": "log_step",
+      "op_kwargs": { "message": "Merged all customer sources in ${env:DEPLOY_ENV:local}" }
+    },
+
+    "trigger_sales_full_load": {
+      "type": "trigger_dag",
+      "trigger_dag_id": "sales_daily_pipeline",
+      "conf": { "load_mode": "full" },
+      "wait_for_completion": false
+    }
+  },
+
+  "dependencies": [
+    "start >> [pull_source, discover_regions]",
+    "discover_regions >> ingest_region",
+    "[pull_source, ingest_region] >> merge >> trigger_sales_full_load"
+  ],
+
+  "overrides": {
+    "prod": { "dag": { "schedule": "0 */6 * * *" } }
+  }
+}
