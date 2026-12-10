@@ -1,0 +1,32 @@
+# __DAG_ID__ - an ETL starter: task groups, one task per table (foreach) and a final step.
+# Check it with:  python dagctl.py validate __FILE__     See the graph with:  python dagctl.py show __DAG_ID__
+
+dag:
+  description: "TODO: describe this ETL"
+  schedule: "0 2 * * *"          # every day at 02:00 (in dag.timezone, default UTC)
+  tags: ["__DAG_ID__", "etl"]
+  params:
+    load_mode: incremental       # use as {{ params.load_mode }}; override when you trigger a run
+
+tasks:
+  start: {}                      # no keys = an empty marker task
+
+  # One task per table: extract_table__orders, extract_table__customers
+  extract_table:
+    group: extract               # shows as a collapsible group in the UI
+    foreach: { items: [orders, customers], as: table }
+    bash_command: "echo 'Extracting [[table]] for {{ ds }}'"   # [[table]] = the loop value
+
+  transform_table:
+    group: transform
+    foreach: { items: [orders, customers], as: table }
+    bash_command: "echo 'Transforming [[table]] ({{ params.load_mode }})'"
+
+  publish:
+    python_callable: callables.common.log_message
+    op_kwargs:
+      message: "All tables loaded for {{ ds }}"
+    # outlets: ["s3://my-bucket/__DAG_ID__"]   # uncomment: other DAGs can be scheduled on this asset
+
+# A group name stands for every task in it.
+dependencies: "start >> extract >> transform >> publish"

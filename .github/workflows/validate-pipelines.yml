@@ -1,0 +1,21 @@
+# Checks every pipeline config on each push and pull request, so a broken config
+# is caught before it reaches Airflow. No Airflow install needed for this job.
+name: validate-pipelines
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Validate pipeline configs
+        run: python dagctl.py validate
+      - name: Run tests (Airflow-dependent tests are skipped)
+        run: python -m pytest -q

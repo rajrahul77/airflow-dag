@@ -11,7 +11,7 @@ Public entry points:
 from dag_factory.loader import load_pipeline_specs, PipelineSpec  # noqa: F401
 from dag_factory.validator import validate_spec  # noqa: F401
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 def build_dag(spec, source=None):

@@ -1,226 +1,253 @@
-# Config-driven Airflow DAGs (HOCON / JSON / YAML)
+# Airflow DAGs from config files
 
-You describe pipelines in config files. One Python file turns each config into an Airflow DAG,
-with its tasks, task groups, dependencies, schedule, retries and callbacks.
-To add or change a pipeline you **edit a config file**. You don't write DAG code.
+Write Airflow pipelines as small config files (HOCON, YAML or JSON) instead of Python.
+Save the file and the DAG appears in Airflow about 30 seconds later. There's nothing to restart and no Python to write.
 
-Tested on **Apache Airflow 3.4.0** (it also falls back to Airflow 2.x imports).
+```hocon
+# pipelines/hello_world.conf
+dag {
+  schedule = "@daily"
+}
 
-```
-pipelines/*.conf|json|yaml  ──►  dag_factory (validate → expand → build)  ──►  Airflow DAGs
-                                       ▲
-              dags/config_driven_dags.py  (the only DAG file; Airflow re-parses it every 30 s)
-```
+tasks {
+  say_hello = "echo 'Hello {{ ds }}'"                     # a shell command
+  greet {
+    python_callable = "callables.common.log_message"      # a Python function
+    op_kwargs { message = "Python step" }
+  }
+  done { }                                                # an empty marker task
+}
 
-## Project layout
-
-```
-airflow-dynamic-dags/
-├── docker-compose.yaml        Airflow 3.4 + Postgres, LocalExecutor (Docker Desktop friendly)
-├── Dockerfile                 official image + pyhocon + providers
-├── requirements.txt           add providers here
-├── .env.example               copy to .env
-├── dags/
-│   └── config_driven_dags.py  ← the only DAG file; never needs editing
-├── include/
-│   ├── dag_factory/           the engine
-│   │   ├── loader.py          find + parse + merge configs (defaults, env overrides, env vars)
-│   │   ├── normalize.py       templates, foreach, groups, dependency chains → flat graph
-│   │   ├── validator.py       static checks (cycles, unknown refs, missing args) – no Airflow needed
-│   │   ├── operators.py       type name → operator class registry
-│   │   ├── builder.py         builds DAG / TaskGroup / operator objects
-│   │   └── cli.py             validate / render / show
-│   └── callables/common.py    reusable Python functions referenced from configs
-├── pipelines/                 ← YOUR PIPELINES LIVE HERE
-│   ├── _defaults.conf         shared defaults, templates, operator aliases
-│   ├── hello_world.conf
-│   ├── sales_daily.conf       groups, foreach, branch, short-circuit, assets, overrides
-│   ├── customer_ingest.json   chains, foreach over objects, runtime mapping, trigger DAG
-│   └── finance/regional_reports.conf   one file → 3 DAGs, asset-triggered
-└── tests/test_pipelines.py    validates + builds every config (run in CI)
+dependencies = "say_hello >> greet >> done"
 ```
 
-## Quick start (Docker Desktop)
+Runs on **Apache Airflow 3.4** with Docker Desktop. It also falls back to Airflow 2.x imports.
 
-Give Docker Desktop at least **4 GB RAM** (Settings → Resources).
-
-```bash
-cp .env.example .env            # Windows PowerShell:  copy .env.example .env
-docker compose build
-docker compose up airflow-init  # first time only: DB migrate, admin user, config validation
-docker compose up -d
-```
-
-Open **http://localhost:8080** and log in as `airflow` / `airflow`. You should see six DAGs:
-`hello_world`, `sales_daily_pipeline`, `customer_ingest` and `regional_report_{apac,emea,amer}`.
-They start paused. Unpause one and trigger it.
-
-> To try the branch, trigger `sales_daily_pipeline` with the config `{"load_mode": "full"}`.
-> `publish` updates the asset `s3://warehouse/sales/fact_sales`, which then starts the three `regional_report_*` DAGs.
-
-## Adding a pipeline (the everyday workflow)
-
-1. Create `pipelines/my_pipeline.conf` (or `.json` / `.yaml`).
-2. Validate it: `docker compose exec airflow-scheduler python -m dag_factory.cli validate`
-3. Wait about 30 seconds. The DAG appears in the UI. You don't need a restart or a rebuild.
-
-If a config is broken, it still appears in the UI as a DAG tagged **`config-error`**. Its docs
-show the exact problem, and its only task fails with the same message. Your other DAGs are not affected.
+- [Quick start](#quick-start)
+- [Your first pipeline](#your-first-pipeline)
+- [Cheat sheet](#cheat-sheet)
+- [Troubleshooting](#troubleshooting)
+- [Full config reference](docs/reference.md)
 
 ---
 
-## Config reference
+## Quick start
 
-### File shape
+You need **Docker Desktop**, running, with at least 4 GB of memory (Settings → Resources), and **Python 3.9+**.
 
-```hocon
-dag { ... }              # DAG settings                        (required)
-tasks { ... }            # task name → task config             (required)
-task_groups { ... }      # group name → TaskGroup settings     (optional)
-dependencies = [ ... ]   # chain strings like "a >> [b, c] >> d" (optional)
-task_defaults { ... }    # merged into every task in this file (optional)
-task_templates { ... }   # reusable task presets               (optional)
-operator_aliases { ... } # short type names → operator classes (optional)
-overrides { prod { ... } } # per-environment overrides         (optional)
+```bash
+python dagctl.py setup
 ```
 
-### `dag` block
+That one command creates `.env`, builds the image, starts Airflow and waits until the UI is ready.
+The first run downloads about 1 GB and takes a few minutes.
 
-| Key | Example | Notes |
-|---|---|---|
-| `dag_id` | `"sales_daily"` | Defaults to the file name (or the key under `dags {}`) |
-| `schedule` | `"0 2 * * *"`, `"@daily"`, `"30m"`, `null` | `{ assets = ["s3://..."], mode = any }` for data-aware scheduling |
-| `start_date` / `end_date` | `"2026-12-01"`, `"2026-12-01T06:00:00"` | Interpreted in `timezone` |
-| `timezone` | `"Asia/Kolkata"` | Default `UTC` |
-| `default_args` | `{ retries = 3, retry_delay = "5m", owner = "team" }` | Durations: `30s`, `5m`, `1h30m`, `2d` |
-| `params` | `{ load_mode = "incremental" }` | Use in tasks as `{{ params.load_mode }}`; can be overridden per run |
-| `tags`, `description`, `catchup`, `max_active_runs`, `dagrun_timeout`, `on_failure_callback`, … | | Anything else is passed straight to `DAG(...)` |
-| `enabled` | `false` | Leaves the DAG out |
+Then open **http://localhost:8080** and log in as `airflow` / `airflow`.
 
-### Task config
+You'll see the example DAGs: `hello_world`, `sales_daily_pipeline`, `customer_ingest` and `regional_report_*`.
+They start paused. Click the toggle to unpause one, then press **Trigger**.
+
+> On Windows use `python` or `py`; on macOS/Linux `python3` if `python` isn't found.
+> Port 8080 taken? Set `AIRFLOW_PORT=8081` in `.env` and run `python dagctl.py up`.
+
+<details>
+<summary>Without dagctl (plain Docker commands)</summary>
+
+```bash
+cp .env.example .env                 # optional; Windows: copy .env.example .env
+docker compose up -d --build         # airflow-init runs first, automatically
+```
+
+</details>
+
+**Optional, for instant checks while you edit:** `pip install -r requirements-dev.txt`. Then `validate`,
+`new` and `types` run on your machine in under a second, without going through Docker.
+
+---
+
+## Your first pipeline
+
+**1. Create it from a starter**
+
+```bash
+python dagctl.py new my_pipeline
+```
+
+This writes `pipelines/my_pipeline.conf`, a working three-step pipeline with comments.
+Use `-f yaml` or `-f json` if you prefer those formats, and `-t etl` for a bigger starter with groups and loops.
+
+**2. Edit it**
+
+Open the file and change the commands. A task is one of:
 
 ```hocon
 tasks {
-  my_task {
-    type = bash                      # built-in type, or an alias from operator_aliases
-    # operator = "airflow.providers.x.operators.y.SomeOperator"   # OR any operator by class path
-    bash_command = "echo {{ ds }}"   # every other key is passed to the operator as an argument
-    upstream = [other_task, some_group]   # also accepts depends_on
-    group = extract                  # put the task in a TaskGroup
-    template = shell_step            # start from task_templates.shell_step
-    trigger_rule = "all_done"
-    retries = 5
-    retry_delay = "10m"
-    execution_timeout = "1h"
-    pool = "db_pool"
-    outlets = ["s3://bucket/path"]   # asset URIs; finishing the task updates them
-    on_failure_callback = "callables.common.notify_failure"
-    description = "Shown as task docs in the UI"
-    enabled = false                  # drops the task and its dependency links
+  extract = "echo extracting {{ ds }}"                                  # shell command
+
+  transform {                                                           # Python function
+    python_callable = "callables.common.log_message"
+    op_kwargs { message = "transforming {{ ds }}" }
+  }
+
+  load {
+    bash_command = "echo loading"
+    retries = 3                                                         # any Airflow task setting
   }
 }
+
+dependencies = "extract >> transform >> load"
 ```
 
-Built-in `type`s:
+**3. Check it**
 
-| type | Operator | Required keys |
-|---|---|---|
-| `empty` | EmptyOperator | – |
-| `bash` | BashOperator | `bash_command` |
-| `python` | PythonOperator | `python_callable` (dotted path) |
-| `branch` | BranchPythonOperator | `python_callable` |
-| `short_circuit` | ShortCircuitOperator | `python_callable` |
-| `trigger_dag` | TriggerDagRunOperator | `trigger_dag_id` |
-| `sql` / `sql_check` | SQLExecuteQueryOperator / SQLCheckOperator | `sql` (+ `conn_id`) |
-| `http` | HttpOperator | – (`http_conn_id`, `endpoint`) |
-| `file_sensor`, `sql_sensor`, `http_sensor`, `external_task_sensor`, `time_delta_sensor` | sensors | see validator |
-
-**You can use any other operator without changing code.** Either set `operator = "full.class.Path"` on the
-task, or add a short alias in `_defaults.conf → operator_aliases`. Install its provider in `requirements.txt` first.
-
-### Python functions
-
-Set `python_callable`, `response_check`, `*_callback` and similar keys to dotted import paths. Put reusable
-functions in `include/callables/` and drive them with `op_kwargs`. You write a function once and then use it
-from any number of configs. Any other argument can also take a function: prefix the value with `import:`
-(for example, `"import:callables.common.my_fn"`).
-
-### Dependencies — 3 ways (they can be mixed)
-
-```hocon
-tasks { b { upstream = [a] } }                              # 1. on the task
-dependencies = ["start >> [extract, audit] >> load"]       # 2. chains, like Python
-tasks { x { upstream = [extract] } }                        # 3. a group, or a foreach base name, fans in from all its tasks
+```bash
+python dagctl.py validate pipelines/my_pipeline.conf
 ```
 
-### `foreach`: generate N tasks from a list (when the DAG is parsed)
+Mistakes come back in plain English, usually with the fix:
 
-```hocon
-load_table {
-  type = bash
-  foreach { items = ["orders", "customers"], as = table }      # or foreach = [...] which uses [[item]]
-  bash_command = "load [[table]]"
-}
-# → load_table__orders, load_table__customers.  `upstream = [load_table]` depends on all of them.
-# With object items, use [[src.name]]. Set task_id = "load_[[table]]" to choose the names yourself.
+```
+[FAIL] my_pipeline                       pipelines/my_pipeline.conf
+         - Task 'load': unknown key 'upsteam'. Did you mean 'upstream'?
+         - Dependency refers to unknown task or group 'transfrom' (in extract >> transfrom). Did you mean 'transform'?
+         - dag.schedule_interval: use `schedule` (schedule_interval was removed in Airflow 3)
 ```
 
-`[[...]]` placeholders are filled in when the DAG is built. `{{ ... }}` Jinja is left for Airflow to render at run time.
+**4. Run it**
 
-### `expand`: dynamic task mapping (at run time, from XCom)
+Within about 30 seconds `my_pipeline` shows up in the UI. Or run it right away in the terminal, with every task's log:
 
-```hocon
-discover { type = python, python_callable = "callables.common.list_items", op_kwargs { items = [...] } }
-process  { type = python, python_callable = "callables.common.process_item",
-           expand { op_kwargs = "xcom:discover" } }       # one mapped instance per list element
+```bash
+python dagctl.py run my_pipeline
 ```
 
-Use `foreach` when you know the list when you write the config. Use `expand` when the list is only known at run time.
-
-### Shared defaults, templates, environments, env vars
-
-* `pipelines/_defaults.conf` is merged under every pipeline. Tags add up instead of replacing each other.
-* `task_templates { name { ... } }` + `template = name` on a task: the template is merged under the task.
-* `overrides { prod { dag { schedule = "@hourly" } } }` applies when `DAG_FACTORY_ENV=prod`.
-* `"${env:VAR}"` / `"${env:VAR:default}"` works in any format. HOCON also has native `${?VAR}` and `${some.path}`.
-* One file can define many DAGs with `dags { dag_a { ... }, dag_b { ... } }`. Keys outside `dags` are shared by all of them.
+That's the whole loop: **edit → validate → run**. If you put a broken config in `pipelines/` anyway, it
+shows in the UI as a DAG tagged **`config-error`**. Its *Docs* list what's wrong, and your other DAGs keep working.
 
 ---
 
-## CLI
+## Cheat sheet
 
-```bash
-docker compose exec airflow-scheduler python -m dag_factory.cli validate              # all configs
-docker compose exec airflow-scheduler python -m dag_factory.cli render sales_daily_pipeline   # final merged JSON
-docker compose exec airflow-scheduler python -m dag_factory.cli show sales_daily_pipeline     # built task graph
-docker compose exec airflow-scheduler pytest -q /opt/airflow/tests
-docker compose exec airflow-scheduler airflow dags test hello_world 2026-12-01      # run once, no scheduler
+Each snippet goes in a pipeline file. YAML and JSON use the same keys
+(`retries = 3` in HOCON is `retries: 3` in YAML).
+
+| I want to… | Write |
+|---|---|
+| Run on a schedule | `dag { schedule = "@daily" }` · `"0 6 * * 1-5"` (cron) · `"30m"` · `null` (manual only) |
+| Use my timezone | `dag { timezone = "Europe/London" }` |
+| Run a shell command | `step = "echo hi"` |
+| Call a Python function | `step { python_callable = "callables.common.log_message", op_kwargs { message = "hi" } }` |
+| Run SQL | `step { sql = "SELECT 1", conn_id = "my_postgres" }` (create the connection in Admin → Connections) |
+| Set the order | `dependencies = "a >> b >> c"` |
+| Run tasks in parallel | `dependencies = "start >> [a, b, c] >> end"` |
+| Retry on failure | `step { ..., retries = 3, retry_delay = "5m" }` (defaults for all tasks: `dag { default_args { ... } }`) |
+| Time out a task | `step { ..., execution_timeout = "1h" }` |
+| Make one task per item | `load { bash_command = "load [[t]]", foreach { items = [a, b, c], as = t } }` |
+| Group tasks in the UI | `step { ..., group = extract }`, then use `extract` in dependencies |
+| Pass a value per run | `dag { params { mode = "incremental" } }`, use `{{ params.mode }}`, override in *Trigger* |
+| Use the run date | `{{ ds }}` (2026-12-01), `{{ ds_nodash }}`, `{{ data_interval_start }}` |
+| Read an env variable | `"${env:MY_VAR}"` or `"${env:MY_VAR:default}"` |
+| Run something even if upstream failed | `step { ..., trigger_rule = "all_done" }` |
+| Choose a path at run time | `type = branch` (see `sales_daily.conf`) |
+| Start another DAG | `step { trigger_dag_id = "other_dag" }` |
+| Run when another DAG updates data | producer: `outlets = ["s3://b/x"]` · consumer: `dag { schedule { assets = ["s3://b/x"] } }` |
+| Different settings in prod | `overrides { prod { dag { schedule = "@hourly" } } }` + `DAG_FACTORY_ENV=prod` |
+| Turn a task or DAG off | `enabled = false` |
+| Use an operator that isn't built in | `step { operator = "airflow.providers.x.operators.y.SomeOperator", ... }` |
+
+`python dagctl.py types` lists every built-in task type with an example.
+Shared settings for every pipeline (owner, retries, start date, alerts) live in `pipelines/_defaults.conf`.
+
+### Writing your own Python
+
+Put functions in `include/callables/`, for example `include/callables/sales.py`:
+
+```python
+def clean_orders(day: str, **context):
+    ...
 ```
 
-`validate` and `render` don't need Airflow. Run them in CI with `PYTHONPATH=include python -m dag_factory.cli validate pipelines`.
+```hocon
+clean { python_callable = "callables.sales.clean_orders", op_kwargs { day = "{{ ds }}" } }
+```
 
-## Settings (environment variables)
+After adding a **new** `.py` file, run `python dagctl.py restart` once. Edits to existing files are picked up automatically.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `DAG_FACTORY_CONFIG_DIR` | `/opt/airflow/pipelines` | Where configs are read from (searched recursively; `_*` / `.*` are skipped) |
-| `DAG_FACTORY_ENV` | `dev` | Which `overrides.<env>` block to apply |
-| `DAG_FACTORY_ON_ERROR` | `placeholder` | `placeholder` (show a red config-error DAG) · `skip` · `raise` (an import error hides every generated DAG) |
+### Examples to copy from
 
-## Going beyond Docker Desktop
+| File | Shows |
+|---|---|
+| `pipelines/hello_world.conf` | The minimum: three tasks in a line |
+| `pipelines/sales_daily.conf` | Groups, loops, a skip gate, branching, params, assets, prod overrides |
+| `pipelines/customer_ingest.json` | JSON format, loops over objects, run-time mapping, triggering a DAG |
+| `pipelines/finance/regional_reports.conf` | One file making three DAGs, started by data updates |
 
-* The image already bakes in `include/`, `pipelines/` and `dags/`. The bind mounts in compose are only for local editing.
-* For production, switch `AIRFLOW__CORE__EXECUTOR` to Celery or Kubernetes, set a real `FERNET_KEY` and JWT secret,
-  and keep pipelines in Git. CI runs `validate` and `pytest` before deploying.
-* Keep secrets out of configs. Use Airflow Connections (`conn_id = "..."`) and `{{ var.value.x }}` templates,
-  which are resolved at run time, not when the DAG is parsed.
+### Editor autocomplete
+
+Open the folder in VS Code and accept the recommended extensions. YAML and JSON pipelines then get
+autocomplete, hover help and red squiggles as you type.
+
+---
+
+## dagctl commands
+
+| `python dagctl.py …` | |
+|---|---|
+| `setup` | First-time install and start |
+| `up` / `down` | Start / stop Airflow (run history is kept) |
+| `status` | Are the containers and the UI up? |
+| `new NAME` | New pipeline from a starter (`-t etl`, `-f yaml\|json`) |
+| `validate [FILE]` | Check every config, or one file |
+| `run DAG_ID` | Run a DAG once now and print the logs (`--conf '{"mode": "full"}'`) |
+| `show [DAG_ID]` | Print the tasks and links Airflow will build |
+| `render DAG_ID` | Print the final config after defaults and overrides are merged |
+| `types` | Task types and the keys they need |
+| `logs [service] [-f]` | Logs, default: the DAG processor, where parse problems appear |
+| `restart [--build]` | Restart, or rebuild after editing `requirements.txt` |
+| `test` | Run the test suite |
+| `shell` | Shell inside the Airflow container |
+| `reset` | Delete the Airflow database and start fresh (pipeline files are kept) |
+
+---
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| DAG missing in the UI | Run `cli validate`, then check `docker compose logs airflow-dag-processor` |
-| DAG tagged `config-error` | Open its *Docs*; it lists every problem with the task name |
-| `Operator for 'x' is not installed` | Add the provider to `requirements.txt`, then `docker compose build && docker compose up -d` |
+| `Docker is installed but not running` | Start Docker Desktop and wait for "Engine running" |
+| `setup` waits forever / containers restart | Give Docker Desktop 4 GB+ memory, then `python dagctl.py logs airflow-init` |
+| Port 8080 already in use | `AIRFLOW_PORT=8081` in `.env`, then `python dagctl.py up` |
+| DAG missing in the UI | `python dagctl.py validate`, then `python dagctl.py logs`. Files starting with `_` are skipped on purpose |
+| DAG tagged `config-error` | Open its *Docs*: every problem is listed with the task name |
+| `Operator for 'x' is not installed` | Add the provider to `requirements.txt`, then `python dagctl.py restart --build` |
+| `Cannot import module 'callables.x'` | New file in `include/callables/`? Run `python dagctl.py restart` |
 | Branch skips everything | The branch function must return the full task_id, **with the group prefix** (`load.full_load`) |
-| Edits not picked up | Wait 30 s (`MIN_FILE_PROCESS_INTERVAL`). A new Python file in `include/` needs `docker compose restart airflow-dag-processor` |
+| `TemplateNotFound` for a `.sh` command | Airflow treats a command ending in `.sh` as a template file: add a space at the end (`"bash /path/run.sh "`) |
+| Edits not picked up | Wait 30 s. Check the file name doesn't start with `_` and ends in `.conf`, `.yaml`, `.yml` or `.json` |
+| Permission errors on `logs/` (Linux) | Set `AIRFLOW_UID` in `.env` to the output of `id -u` (`setup` does this for you) |
+| Start over completely | `python dagctl.py reset`, then `python dagctl.py setup` |
+
+---
+
+## Project layout
+
+```
+├── dagctl.py                  ← the helper: setup, new, validate, run ...
+├── pipelines/                 ← YOUR PIPELINES LIVE HERE
+│   ├── _defaults.conf         shared defaults for every pipeline
+│   └── *.conf | *.yaml | *.json
+├── include/
+│   ├── callables/             your Python functions, referenced from configs
+│   └── dag_factory/           the engine (loader → normalize → validator → builder) + starters/
+├── dags/config_driven_dags.py the only DAG file; never needs editing
+├── schema/                    JSON Schema for editor autocomplete
+├── tests/                     validates and builds every pipeline (runs in CI)
+├── docs/reference.md          every config option
+├── docker-compose.yaml        Airflow 3.4 + Postgres, LocalExecutor (Docker Desktop friendly)
+├── Dockerfile / requirements.txt   add providers in requirements.txt
+└── .env.example               settings (port, login, environment)
+```
+
+How it works: `dags/config_driven_dags.py` is the only file Airflow parses. It reads every config in
+`pipelines/`, merges in `_defaults.conf`, validates it and builds one DAG per pipeline. For every option see
+**[docs/reference.md](docs/reference.md)**.

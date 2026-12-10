@@ -1,0 +1,11 @@
+{
+  "yaml.schemas": {
+    "./schema/pipeline.schema.json": ["pipelines/**/*.yaml", "pipelines/**/*.yml"]
+  },
+  "json.schemas": [
+    { "fileMatch": ["pipelines/**/*.json"], "url": "./schema/pipeline.schema.json" }
+  ],
+  "files.associations": {
+    "*.conf": "hocon"
+  }
+}

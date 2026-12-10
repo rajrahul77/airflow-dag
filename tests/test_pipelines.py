@@ -1,5 +1,5 @@
 """
-Run locally:   PYTHONPATH=include pytest -q
+Run locally:   python dagctl.py test        (or: pytest -q)
 Run in Docker: docker compose exec airflow-scheduler pytest -q /opt/airflow/tests
 
 The first two tests guard every real config in pipelines/; the rest cover factory behaviour.
@@ -130,3 +130,122 @@ def test_broken_config_becomes_placeholder_dag(tmp_path):
     assert set(generate_dags(tmp_path, on_error="skip")) == {"good"}
     with pytest.raises(ValueError):
         generate_dags(tmp_path, on_error="raise")
+
+
+# --------------------------------------------------------------------------- #
+# Friendlier syntax and error messages
+# --------------------------------------------------------------------------- #
+
+
+def test_string_shorthand_is_a_bash_task():
+    from dag_factory.normalize import normalize
+
+    p = normalize(spec({"hi": "echo hi"}))
+    assert p.tasks["hi"].config == {"type": "bash", "bash_command": "echo hi"}
+
+
+@pytest.mark.parametrize("cfg, expected", [
+    ({"bash_command": "x"}, "bash"),
+    ({"python_callable": "a.b"}, "python"),
+    ({"sql": "SELECT 1", "conn_id": "db"}, "sql"),
+    ({"trigger_dag_id": "other"}, "trigger_dag"),
+    ({}, "empty"),
+    ({"trigger_rule": "all_done", "upstream": []}, "empty"),
+])
+def test_type_is_inferred(cfg, expected):
+    from dag_factory.normalize import normalize
+
+    assert normalize(spec({"t": cfg})).tasks["t"].config["type"] == expected
+
+
+def test_explicit_type_wins_over_inference():
+    from dag_factory.normalize import normalize
+
+    p = normalize(spec({"t": {"type": "branch", "python_callable": "a.b"}}))
+    assert p.tasks["t"].config["type"] == "branch"
+
+
+def test_unknown_keys_without_type_are_rejected():
+    errors = validate_spec(spec({"t": {"something": 1}}))
+    assert "cannot tell what kind of task" in errors[0]
+
+
+def test_dependencies_as_single_string():
+    from dag_factory.normalize import normalize
+
+    p = normalize(spec({"a": {}, "b": {}, "c": {}}, dependencies="a >> b >> c"))
+    assert p.edges == [("a", "b"), ("b", "c")]
+
+
+@pytest.mark.parametrize("tasks, extra, expected", [
+    ({"a": {"bash_comand": "x"}}, {}, "unknown key 'bash_comand'. Did you mean 'bash_command'?"),
+    ({"a": {"type": "bassh", "bash_command": "x"}}, {}, "unknown type 'bassh'. Did you mean 'bash'?"),
+    ({"a": {"bash_command": "x", "upsteam": ["b"]}, "b": {}}, {}, "unknown key 'upsteam'. Did you mean 'upstream'?"),
+    ({"load": {}, "x": {"upstream": ["lod"]}}, {}, "Did you mean 'load'?"),
+    ({"a": {"template": "shel"}}, {"task_templates": {"shell": {"type": "empty"}}}, "Did you mean 'shell'?"),
+])
+def test_did_you_mean_suggestions(tasks, extra, expected):
+    errors = validate_spec(spec(tasks, **extra))
+    assert any(expected in e for e in errors), errors
+
+
+def test_dag_block_typos_and_airflow2_names():
+    s = spec({"a": {}})
+    s["dag"].update({"schedule_interval": "@daily", "tag": ["x"]})
+    errors = validate_spec(s)
+    assert any("schedule_interval" in e and "use `schedule`" in e for e in errors)
+    assert any("dag.tag" in e and "Did you mean 'tags'?" in e for e in errors)
+
+
+def test_start_date_comes_from_defaults():
+    hello = next(s for s in SPECS if s.dag_id == "hello_world")
+    assert hello.spec["dag"]["start_date"]
+
+
+# --------------------------------------------------------------------------- #
+# `new` starters: every template x format must validate (and build when Airflow is present)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("template", ["basic", "etl"])
+@pytest.mark.parametrize("fmt", ["conf", "yaml", "json"])
+def test_new_starters_are_valid(tmp_path, template, fmt):
+    import shutil
+
+    from dag_factory.cli import main
+
+    shutil.copy(PIPELINES / "_defaults.conf", tmp_path)
+    name = f"{template}_{fmt}"
+    assert main(["--config-dir", str(tmp_path), "new", name, "-t", template, "-f", fmt]) == 0
+    item = load_pipeline_specs(tmp_path, env="dev")[0]
+    assert item.error is None and item.dag_id == name
+    assert validate_spec(item.spec) == []
+    if _airflow_available():
+        from dag_factory.builder import build_dag
+
+        assert build_dag(item.spec, item.source).tasks
+
+
+def test_new_refuses_bad_names_and_overwrites(tmp_path):
+    from dag_factory.cli import main
+
+    assert main(["--config-dir", str(tmp_path), "new", "My Pipeline"]) == 1
+    assert main(["--config-dir", str(tmp_path), "new", "p1"]) == 0
+    assert main(["--config-dir", str(tmp_path), "new", "p1", "-f", "yaml"]) == 1
+
+
+def _airflow_available() -> bool:
+    try:
+        import airflow  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def test_dagctl_finds_command_after_global_options():
+    sys.path.insert(0, str(ROOT))
+    import dagctl
+
+    assert dagctl.find_command(["--config-dir", "x", "--env", "prod", "validate", "f.conf"]) == "validate"
+    assert dagctl.find_command(["new", "abc"]) == "new"
+    assert dagctl.find_command([]) is None

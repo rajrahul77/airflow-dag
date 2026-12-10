@@ -1,0 +1,6 @@
+# Optional: lets `python dagctl.py validate / new / types / test` run on your machine
+# without Docker (faster feedback while editing). Airflow itself is NOT needed for these.
+#   pip install -r requirements-dev.txt
+pyhocon>=0.3.61
+pyyaml>=6.0
+pytest>=8.0

@@ -1,0 +1,26 @@
+# __DAG_ID__ - created with `python dagctl.py new`.
+# Edit this file, save, and the DAG updates in the Airflow UI within ~30 seconds.
+# Check it any time with:  python dagctl.py validate __FILE__
+
+dag:
+  description: "TODO: what does this pipeline do?"
+  schedule: "@daily"             # cron ("0 6 * * *"), preset (@hourly), duration ("30m") or null (manual only)
+  tags: ["__DAG_ID__"]
+  # dag_id defaults to the file name; start_date, retries, owner ... come from pipelines/_defaults.conf
+
+tasks:
+  # A plain string is a shell command.
+  extract: "echo 'Extracting data for {{ ds }}'"
+
+  # `type` is optional: python_callable means python, bash_command means bash, sql means sql.
+  transform:
+    python_callable: callables.common.log_message    # any function in include/callables/
+    op_kwargs:
+      message: "Transforming data for {{ ds }}"
+
+  load:
+    bash_command: "echo 'Loading data'"
+    retries: 3
+
+# Run order. Lists run in parallel: "a >> [b, c] >> d"
+dependencies: "extract >> transform >> load"
