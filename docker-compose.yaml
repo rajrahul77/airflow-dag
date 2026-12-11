@@ -8,6 +8,10 @@
 #           open http://localhost:8080      (login airflow / airflow; change the port with AIRFLOW_PORT in .env)
 # ---------------------------------------------------------------------------
 
+# Fixed project name, so containers and the database volume are the same whatever the
+# folder is called (a GitHub ZIP unpacks to airflow-dag-main/).
+name: airflow-dag
+
 x-airflow-common:
   &airflow-common
   build: .

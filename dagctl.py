@@ -9,6 +9,8 @@ dagctl - one helper for everything in this project. Works on Windows, macOS and 
     python dagctl.py show [DAG_ID]       print the task graph Airflow will see
     python dagctl.py types               list task types and the keys each one needs
 
+    python dagctl.py package             make a clean ZIP of this project (for sharing / deploying)
+
     python dagctl.py up | down | restart | status | logs [service] | shell | test | reset
 
 Run `python dagctl.py <command> --help` for options.
@@ -182,7 +184,7 @@ def ensure_env_file() -> None:
     if env_file.exists() or not example.exists():
         return
     text = example.read_text(encoding="utf-8")
-    if platform.system() == "Linux" and hasattr(os, "getuid"):
+    if platform.system() == "Linux" and hasattr(os, "getuid") and os.getuid() != 0:  # root keeps the image default
         # Files Airflow writes into logs/ then belong to you, not to a uid that doesn't exist on your machine.
         text = text.replace("AIRFLOW_UID=50000", f"AIRFLOW_UID={os.getuid()}")
     env_file.write_text(text, encoding="utf-8")
@@ -195,8 +197,14 @@ def cmd_setup(args) -> int:
     ensure_env_file()
     for folder in ("logs", "plugins", "config"):
         (ROOT / folder).mkdir(exist_ok=True)
-    say("Building the image and starting Airflow. The first build downloads ~1 GB and can take a few minutes.\n")
-    if compose("up", "-d", "--build").returncode != 0:
+    say("Building the image. The first build downloads ~1 GB and can take a few minutes.\n")
+    if compose("build").returncode != 0:
+        return fail("The Airflow image could not be built (see the messages above).",
+                    "Usually no internet access from Docker. Behind a proxy: set it in Docker Desktop -> Settings -> "
+                    "Resources -> Proxies.\n     If only raw.githubusercontent.com is blocked:  "
+                    "docker compose build --build-arg AIRFLOW_CONSTRAINTS=   then run setup again.")
+    say("\nStarting Airflow...\n")
+    if compose("up", "-d").returncode != 0:
         return fail("docker compose could not start the services.",
                     f"Is port {ui_port()} already in use? Set AIRFLOW_PORT=8081 in .env and run setup again.")
     if not wait_for_ui():
@@ -303,6 +311,53 @@ def cmd_reset(args) -> int:
     return compose("down", "-v").returncode
 
 
+# Never put these in a package: secrets, run output, caches, editor/OS clutter.
+PACKAGE_EXCLUDE_DIRS = {".git", "logs", "dist", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+                        ".venv", "venv", ".idea", "node_modules"}
+PACKAGE_EXCLUDE_FILES = {".env", ".DS_Store", "Thumbs.db"}
+PACKAGE_EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".log", ".zip"}
+
+
+def package_files() -> list:
+    files = []
+    for path in sorted(ROOT.rglob("*")):
+        rel = path.relative_to(ROOT)
+        if not path.is_file():
+            continue
+        if rel.as_posix() != "logs/.gitkeep" and any(part in PACKAGE_EXCLUDE_DIRS for part in rel.parts[:-1]):
+            continue
+        if path.name in PACKAGE_EXCLUDE_FILES or path.suffix in PACKAGE_EXCLUDE_SUFFIXES:
+            continue
+        files.append(rel)
+    return files
+
+
+def cmd_package(args) -> int:
+    import zipfile
+
+    name = args.name or ROOT.name
+    out = Path(args.output) if args.output else ROOT / "dist" / f"{name}-{time.strftime('%Y%m%d-%H%M')}.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not args.skip_validate and local_factory_available("validate"):
+        say("Validating pipelines before packaging...")
+        if run_factory(["validate"]) != 0:
+            return fail("Some pipeline configs are invalid, so nothing was packaged.",
+                        "Fix them, or package anyway with:  python dagctl.py package --skip-validate")
+        say("")
+    files = package_files()
+    executable = {"start.sh", "stop.sh", "dagctl.py"}
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in files:
+            info = zipfile.ZipInfo(f"{name}/{rel.as_posix()}", date_time=time.localtime((ROOT / rel).stat().st_mtime)[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o755 if rel.name in executable else 0o644) << 16
+            zf.writestr(info, (ROOT / rel).read_bytes())
+    size_kb = out.stat().st_size // 1024
+    say(f"Created {out}  ({len(files)} files, {size_kb} KB)")
+    say("Left out: .env (your secrets), logs/, caches. The receiver unzips it and runs start.sh / start.bat.")
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 # Config commands (dag_factory.cli)
 # --------------------------------------------------------------------------- #
@@ -377,6 +432,11 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_run)
     sub.add_parser("shell", help="open a shell inside the Airflow container").set_defaults(func=cmd_shell)
     sub.add_parser("test", help="run the test suite").set_defaults(func=cmd_test)
+    p = sub.add_parser("package", help="make a clean ZIP of this project (no .env, logs or caches)")
+    p.add_argument("--output", "-o", help="ZIP path (default: dist/<folder>-<date>.zip)")
+    p.add_argument("--name", help="top folder name inside the ZIP (default: this folder's name)")
+    p.add_argument("--skip-validate", action="store_true", help="package even if configs are invalid")
+    p.set_defaults(func=cmd_package)
     p = sub.add_parser("reset", help="stop Airflow and delete its database")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_reset)

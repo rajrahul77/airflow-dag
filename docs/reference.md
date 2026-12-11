@@ -192,6 +192,7 @@ See the final result with `python dagctl.py render <dag_id>`.
 | `run DAG_ID [DATE] [--conf JSON]` | Run once now, logs in the terminal | `docker compose exec airflow-scheduler airflow dags test DAG_ID` |
 | `test` | Run the test suite | `pytest -q` |
 | `shell` | Bash inside the scheduler container | `docker compose exec airflow-scheduler bash` |
+| `package [-o FILE]` | Clean ZIP in `dist/` (validates first; no `.env`, logs, caches) | – |
 | `reset` | Stop and delete the Airflow database | `docker compose down -v` |
 
 Global options go before the command: `python dagctl.py --env prod render sales_daily_pipeline`,

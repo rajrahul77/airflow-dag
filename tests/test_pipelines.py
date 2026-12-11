@@ -249,3 +249,16 @@ def test_dagctl_finds_command_after_global_options():
     assert dagctl.find_command(["--config-dir", "x", "--env", "prod", "validate", "f.conf"]) == "validate"
     assert dagctl.find_command(["new", "abc"]) == "new"
     assert dagctl.find_command([]) is None
+
+
+def test_package_leaves_out_secrets_logs_and_caches(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT))
+    import dagctl
+
+    for rel in [".env", "logs/scheduler.log", "logs/.gitkeep", "include/x/__pycache__/a.pyc", "pipelines/p.conf",
+                "start.sh", "dist/old.zip", ".git/config"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x")
+    monkeypatch.setattr(dagctl, "ROOT", tmp_path)
+    names = {p.as_posix() for p in dagctl.package_files()}
+    assert names == {"logs/.gitkeep", "pipelines/p.conf", "start.sh"}

@@ -33,32 +33,53 @@ Runs on **Apache Airflow 3.4** with Docker Desktop. It also falls back to Airflo
 
 ## Quick start
 
-You need **Docker Desktop**, running, with at least 4 GB of memory (Settings → Resources), and **Python 3.9+**.
+You need **Docker Desktop** (or Docker Engine with Compose 2.24+), running, with at least 4 GB of memory
+(Docker Desktop → Settings → Resources). Python 3.9+ is recommended but not required.
 
-```bash
-python dagctl.py setup
-```
+**1. Get the files.** Download the ZIP (GitHub: *Code → Download ZIP*) and unzip it anywhere,
+or `git clone` the repo. The folder name doesn't matter.
 
-That one command creates `.env`, builds the image, starts Airflow and waits until the UI is ready.
-The first run downloads about 1 GB and takes a few minutes.
+**2. Start Airflow** from inside that folder:
 
-Then open **http://localhost:8080** and log in as `airflow` / `airflow`.
+| Windows | macOS / Linux |
+|---|---|
+| double-click **`start.bat`** | `sh start.sh` |
+
+Both run `python dagctl.py setup`: it creates `.env`, builds the image, starts Airflow and waits until the UI
+is ready. Without Python they fall back to plain `docker compose up -d --build`. The first run downloads
+about 1 GB and takes a few minutes; later starts take seconds.
+
+**3. Open http://localhost:8080** and log in as `airflow` / `airflow`.
 
 You'll see the example DAGs: `hello_world`, `sales_daily_pipeline`, `customer_ingest` and `regional_report_*`.
 They start paused. Click the toggle to unpause one, then press **Trigger**.
 
-> On Windows use `python` or `py`; on macOS/Linux `python3` if `python` isn't found.
-> Port 8080 taken? Set `AIRFLOW_PORT=8081` in `.env` and run `python dagctl.py up`.
+To stop: **`stop.bat`** / `sh stop.sh` (run history is kept).
+
+> Port 8080 taken? Set `AIRFLOW_PORT=8081` in `.env` and start again.
+> Behind a corporate proxy? Configure it in Docker Desktop (Settings → Resources → Proxies) so the image build can download packages.
 
 <details>
-<summary>Without dagctl (plain Docker commands)</summary>
+<summary>Without the start scripts (plain Docker commands)</summary>
 
 ```bash
 cp .env.example .env                 # optional; Windows: copy .env.example .env
 docker compose up -d --build         # airflow-init runs first, automatically
+docker compose down                  # stop
 ```
 
 </details>
+
+### Sharing your version as a ZIP
+
+After adding your own pipelines, make a clean ZIP for colleagues or for deployment:
+
+```bash
+python dagctl.py package
+```
+
+This writes `dist/<folder>-<date>.zip` after checking every pipeline. It leaves out `.env` (your passwords),
+`logs/` and caches. Whoever receives it unzips it and runs `start.bat` / `sh start.sh`.
 
 **Optional, for instant checks while you edit:** `pip install -r requirements-dev.txt`. Then `validate`,
 `new` and `types` run on your machine in under a second, without going through Docker.
@@ -193,7 +214,7 @@ autocomplete, hover help and red squiggles as you type.
 
 | `python dagctl.py …` | |
 |---|---|
-| `setup` | First-time install and start |
+| `setup` | First-time install and start (what `start.bat` / `start.sh` run) |
 | `up` / `down` | Start / stop Airflow (run history is kept) |
 | `status` | Are the containers and the UI up? |
 | `new NAME` | New pipeline from a starter (`-t etl`, `-f yaml\|json`) |
@@ -206,6 +227,7 @@ autocomplete, hover help and red squiggles as you type.
 | `restart [--build]` | Restart, or rebuild after editing `requirements.txt` |
 | `test` | Run the test suite |
 | `shell` | Shell inside the Airflow container |
+| `package` | Clean ZIP of the project in `dist/` (no `.env`, logs or caches) |
 | `reset` | Delete the Airflow database and start fresh (pipeline files are kept) |
 
 ---
@@ -225,6 +247,8 @@ autocomplete, hover help and red squiggles as you type.
 | `TemplateNotFound` for a `.sh` command | Airflow treats a command ending in `.sh` as a template file: add a space at the end (`"bash /path/run.sh "`) |
 | Edits not picked up | Wait 30 s. Check the file name doesn't start with `_` and ends in `.conf`, `.yaml`, `.yml` or `.json` |
 | Permission errors on `logs/` (Linux) | Set `AIRFLOW_UID` in `.env` to the output of `id -u` (`setup` does this for you) |
+| `docker compose` error about `env_file` / `required` | Your Compose is older than 2.24: update Docker Desktop, or run `start` once so `.env` exists |
+| Image build fails downloading packages | Behind a proxy: set it in Docker Desktop → Settings → Resources → Proxies. If raw.githubusercontent.com is blocked: `docker compose build --build-arg AIRFLOW_CONSTRAINTS=` |
 | Start over completely | `python dagctl.py reset`, then `python dagctl.py setup` |
 
 ---
@@ -232,7 +256,8 @@ autocomplete, hover help and red squiggles as you type.
 ## Project layout
 
 ```
-├── dagctl.py                  ← the helper: setup, new, validate, run ...
+├── start.bat / start.sh       ← start Airflow (stop.bat / stop.sh to stop)
+├── dagctl.py                  ← the helper: setup, new, validate, run, package ...
 ├── pipelines/                 ← YOUR PIPELINES LIVE HERE
 │   ├── _defaults.conf         shared defaults for every pipeline
 │   └── *.conf | *.yaml | *.json
