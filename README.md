@@ -102,6 +102,10 @@ show the exact problem, and its only task fails with the same message. Your othe
 
 ---
 
+> **New to writing pipelines?** Read the step-by-step guide: [docs/WRITING_PIPELINES.md](docs/WRITING_PIPELINES.md).
+
+---
+
 ## Config reference
 
 ### File shape
