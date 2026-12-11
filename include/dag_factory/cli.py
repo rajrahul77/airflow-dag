@@ -2,8 +2,10 @@
 Command-line helper.
 
     python -m dag_factory.cli validate [CONFIG_DIR]          # static checks, no Airflow needed, exit 1 on errors
-    python -m dag_factory.cli render   [CONFIG_DIR] DAG_ID   # print the fully-merged spec as JSON
-    python -m dag_factory.cli show     [CONFIG_DIR] [DAG_ID] # build with Airflow and print the task graph
+    python -m dag_factory.cli render   DAG_ID                # print the fully-merged spec as JSON
+    python -m dag_factory.cli show     [DAG_ID]              # build with Airflow and print the task graph
+
+Use --config-dir DIR (before the command) to read configs from another folder.
 
 Inside Docker:  docker compose exec airflow-scheduler python -m dag_factory.cli validate
 """
@@ -19,9 +21,10 @@ from dag_factory.validator import validate_spec
 
 
 def cmd_validate(args) -> int:
-    specs = load_pipeline_specs(args.config_dir, args.env)
+    config_dir = args.path or args.config_dir
+    specs = load_pipeline_specs(config_dir, args.env)
     if not specs:
-        print(f"No pipeline configs found in {args.config_dir or default_config_dir()}")
+        print(f"No pipeline configs found in {config_dir or default_config_dir()}")
         return 1
     failed, seen = 0, {}
     for item in specs:
@@ -65,19 +68,18 @@ def cmd_show(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="dag_factory")
     parser.add_argument("--env", help="override DAG_FACTORY_ENV (dev/qa/prod)")
+    parser.add_argument("--config-dir", help="pipelines folder (default: $DAG_FACTORY_CONFIG_DIR)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_val = sub.add_parser("validate")
-    p_val.add_argument("config_dir", nargs="?")
+    p_val.add_argument("path", nargs="?", help="config folder (default: the pipelines folder)")
     p_val.set_defaults(func=cmd_validate)
 
     p_ren = sub.add_parser("render")
-    p_ren.add_argument("config_dir", nargs="?")
     p_ren.add_argument("dag_id")
     p_ren.set_defaults(func=cmd_render)
 
     p_show = sub.add_parser("show")
-    p_show.add_argument("config_dir", nargs="?")
     p_show.add_argument("dag_id", nargs="?")
     p_show.set_defaults(func=cmd_show)
 

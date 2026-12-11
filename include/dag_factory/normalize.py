@@ -1,7 +1,9 @@
 """
 Turns a merged pipeline spec into a flat, resolved graph:
 
+    * shorthand      ->  `name = "echo hi"` becomes a bash task
     * task_defaults  ->  template  ->  task      (merged in that order)
+    * type inference ->  `type` is optional when a tell-tale key is present (bash_command, python_callable ...)
     * foreach loops  ->  one task per item
     * enabled=false  ->  task dropped (and removed from dependency lists)
     * upstream / depends_on / top-level `dependencies` chains  ->  edge list
@@ -16,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from dag_factory.utils import deep_merge, slug, substitute_item
+from dag_factory.utils import deep_merge, did_you_mean, slug, substitute_item
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 
@@ -25,6 +27,35 @@ RESERVED_TASK_KEYS = {
     "type", "operator", "group", "upstream", "depends_on", "foreach", "template",
     "expand", "enabled", "task_id", "description",
 }
+
+
+# `type` can be left out when one of these keys is present (checked in this order).
+TYPE_INFERENCE = [
+    ("trigger_dag_id", "trigger_dag"),
+    ("bash_command", "bash"),
+    ("python_callable", "python"),
+    ("sql", "sql"),
+]
+
+# Arguments every Airflow operator accepts. A task with only these (and reserved keys)
+# and no `type` becomes an EmptyOperator, handy for start / end / join markers.
+BASE_OPERATOR_KEYS = {
+    "owner", "retries", "retry_delay", "max_retry_delay", "retry_exponential_backoff",
+    "execution_timeout", "trigger_rule", "pool", "pool_slots", "priority_weight", "weight_rule",
+    "queue", "outlets", "inlets", "doc_md", "email", "email_on_failure", "email_on_retry",
+    "depends_on_past", "wait_for_downstream", "max_active_tis_per_dag", "task_display_name",
+    "on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback",
+    "on_skipped_callback", "start_date", "end_date", "params",
+}
+
+
+def infer_type(cfg: dict) -> str | None:
+    """Pick a task type from the keys present, or None when it is ambiguous."""
+    for key, task_type in TYPE_INFERENCE:
+        if key in cfg:
+            return task_type
+    extra = set(cfg) - RESERVED_TASK_KEYS - BASE_OPERATOR_KEYS
+    return "empty" if not extra else None
 
 
 class ConfigError(Exception):
@@ -110,6 +141,11 @@ def normalize(spec: dict) -> Pipeline:
         if not NAME_RE.match(base):
             errors.append(f"Task name '{base}' may only contain letters, digits, '_' and '-'")
             continue
+        if isinstance(raw, str):  # shorthand:  say_hi = "echo hi"
+            raw = {"type": "bash", "bash_command": raw}
+        elif raw is not None and not isinstance(raw, dict):
+            errors.append(f"Task '{base}' must be an object {{ ... }} or a shell command string, not {type(raw).__name__}")
+            continue
         raw = dict(raw or {})
 
         # 1. defaults -> template -> task
@@ -117,10 +153,17 @@ def normalize(spec: dict) -> Pipeline:
         tpl_name = raw.get("template")
         if tpl_name:
             if tpl_name not in templates:
-                errors.append(f"Task '{base}': template '{tpl_name}' not found in task_templates")
+                errors.append(
+                    f"Task '{base}': template '{tpl_name}' not found in task_templates"
+                    + did_you_mean(tpl_name, templates)
+                )
             else:
                 cfg = deep_merge(cfg, templates[tpl_name])
         cfg = deep_merge(cfg, raw)
+        if not cfg.get("type") and not cfg.get("operator"):
+            inferred = infer_type(cfg)
+            if inferred:
+                cfg["type"] = inferred
 
         if cfg.get("enabled", True) is False:
             disabled.add(base)
@@ -176,7 +219,7 @@ def normalize(spec: dict) -> Pipeline:
     for gname, gcfg in groups.items():
         parent = gcfg.get("parent")
         if parent and parent not in groups:
-            errors.append(f"Task group '{gname}': parent group '{parent}' does not exist")
+            errors.append(f"Task group '{gname}': parent group '{parent}' does not exist" + did_you_mean(parent, groups))
     _check_group_cycles(groups, errors)
 
     for name in set(groups) & (set(tasks) | set(foreach_bases)):
@@ -192,7 +235,10 @@ def normalize(spec: dict) -> Pipeline:
         for ref in node.upstream_refs:
             edges.append((ref, node.name))
 
-    for i, chain in enumerate(spec.get("dependencies") or []):
+    chains = spec.get("dependencies") or []
+    if isinstance(chains, str):  # a single chain:  dependencies = "a >> b >> c"
+        chains = [chains]
+    for i, chain in enumerate(chains):
         try:
             edges.extend((u, d) for u, d in parse_chain(chain) if u not in disabled and d not in disabled)
         except ValueError as exc:
@@ -212,10 +258,16 @@ def normalize(spec: dict) -> Pipeline:
         raise ConfigError(sorted(set(errors), key=errors.index))
 
     # Unknown references are reported by the validator alongside its other checks.
+    known_refs = list(tasks) + list(foreach_bases) + list(groups)
+    reported: set[str] = set()
     for up, down in edges:
         for ref in (up, down):
-            if not pipeline.ref_exists(ref):
-                pipeline.ref_errors.append(f"Dependency refers to unknown task or group '{ref}' (in {up} >> {down})")
+            if not pipeline.ref_exists(ref) and ref not in reported:
+                reported.add(ref)
+                pipeline.ref_errors.append(
+                    f"Dependency refers to unknown task or group '{ref}' (in {up} >> {down})"
+                    + did_you_mean(ref, known_refs)
+                )
     return pipeline
 
 

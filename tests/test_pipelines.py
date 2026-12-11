@@ -130,3 +130,73 @@ def test_broken_config_becomes_placeholder_dag(tmp_path):
     assert set(generate_dags(tmp_path, on_error="skip")) == {"good"}
     with pytest.raises(ValueError):
         generate_dags(tmp_path, on_error="raise")
+
+
+# --------------------------------------------------------------------------- #
+# Friendlier syntax and error messages
+# --------------------------------------------------------------------------- #
+
+
+def test_string_shorthand_is_a_bash_task():
+    from dag_factory.normalize import normalize
+
+    p = normalize(spec({"hi": "echo hi"}))
+    assert p.tasks["hi"].config == {"type": "bash", "bash_command": "echo hi"}
+
+
+@pytest.mark.parametrize("cfg, expected", [
+    ({"bash_command": "x"}, "bash"),
+    ({"python_callable": "a.b"}, "python"),
+    ({"sql": "SELECT 1", "conn_id": "db"}, "sql"),
+    ({"trigger_dag_id": "other"}, "trigger_dag"),
+    ({}, "empty"),
+    ({"trigger_rule": "all_done", "upstream": []}, "empty"),
+])
+def test_type_is_inferred(cfg, expected):
+    from dag_factory.normalize import normalize
+
+    assert normalize(spec({"t": cfg})).tasks["t"].config["type"] == expected
+
+
+def test_explicit_type_wins_over_inference():
+    from dag_factory.normalize import normalize
+
+    p = normalize(spec({"t": {"type": "branch", "python_callable": "a.b"}}))
+    assert p.tasks["t"].config["type"] == "branch"
+
+
+def test_unknown_keys_without_type_are_rejected():
+    errors = validate_spec(spec({"t": {"something": 1}}))
+    assert "cannot tell what kind of task" in errors[0]
+
+
+def test_dependencies_as_single_string():
+    from dag_factory.normalize import normalize
+
+    p = normalize(spec({"a": {}, "b": {}, "c": {}}, dependencies="a >> b >> c"))
+    assert p.edges == [("a", "b"), ("b", "c")]
+
+
+@pytest.mark.parametrize("tasks, extra, expected", [
+    ({"a": {"bash_comand": "x"}}, {}, "unknown key 'bash_comand'. Did you mean 'bash_command'?"),
+    ({"a": {"type": "bassh", "bash_command": "x"}}, {}, "unknown type 'bassh'. Did you mean 'bash'?"),
+    ({"a": {"bash_command": "x", "upsteam": ["b"]}, "b": {}}, {}, "unknown key 'upsteam'. Did you mean 'upstream'?"),
+    ({"load": {}, "x": {"upstream": ["lod"]}}, {}, "Did you mean 'load'?"),
+    ({"a": {"template": "shel"}}, {"task_templates": {"shell": {"type": "empty"}}}, "Did you mean 'shell'?"),
+])
+def test_did_you_mean_suggestions(tasks, extra, expected):
+    errors = validate_spec(spec(tasks, **extra))
+    assert any(expected in e for e in errors), errors
+
+
+def test_dag_block_typos_and_airflow2_names():
+    s = spec({"a": {}})
+    s["dag"].update({"schedule_interval": "@daily", "tag": ["x"]})
+    errors = validate_spec(s)
+    assert any("schedule_interval" in e and "use `schedule`" in e for e in errors)
+    assert any("dag.tag" in e and "Did you mean 'tags'?" in e for e in errors)
+
+
+def test_start_date_comes_from_defaults():
+    hello = next(s for s in SPECS if s.dag_id == "hello_world")
+    assert hello.spec["dag"]["start_date"]

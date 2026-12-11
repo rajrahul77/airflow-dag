@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import difflib
 import importlib
 import os
 import re
@@ -152,3 +153,9 @@ def _lookup(item: Any, dotted: str, original: str) -> Any:
 def slug(value: Any) -> str:
     """Make a value safe for use inside a task_id."""
     return re.sub(r"[^A-Za-z0-9_\-]+", "_", str(value)).strip("_") or "item"
+
+
+def did_you_mean(word: Any, choices, cutoff: float = 0.6) -> str:
+    """Return ' Did you mean 'x'?' for the closest choice, or '' when nothing is close."""
+    matches = difflib.get_close_matches(str(word), [str(c) for c in choices], n=1, cutoff=cutoff)
+    return f". Did you mean '{matches[0]}'?" if matches else ""

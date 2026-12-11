@@ -60,6 +60,39 @@ They start paused. Unpause one and trigger it.
 
 ## Adding a pipeline (the everyday workflow)
 
+The simplest pipeline is just tasks and their order. `dag_id` comes from the file name, and
+`start_date`, retries and owner come from `pipelines/_defaults.conf`:
+
+```hocon
+# pipelines/my_pipeline.conf
+dag { schedule = "@daily" }
+
+tasks {
+  extract = "echo extracting {{ ds }}"                  # a string is a shell command
+  transform {
+    python_callable = "callables.common.log_message"    # type = python is implied
+    op_kwargs { message = "transforming {{ ds }}" }
+  }
+  load { bash_command = "echo loading", retries = 3 }   # type = bash is implied
+}
+
+dependencies = "extract >> transform >> load"
+```
+
+The same in YAML (`pipelines/my_pipeline.yaml`):
+
+```yaml
+dag:
+  schedule: "@daily"
+tasks:
+  extract: "echo extracting {{ ds }}"
+  transform:
+    python_callable: callables.common.log_message
+    op_kwargs: { message: "transforming {{ ds }}" }
+  load: { bash_command: "echo loading", retries: 3 }
+dependencies: "extract >> transform >> load"
+```
+
 1. Create `pipelines/my_pipeline.conf` (or `.json` / `.yaml`).
 2. Validate it: `docker compose exec airflow-scheduler python -m dag_factory.cli validate`
 3. Wait about 30 seconds. The DAG appears in the UI. You don't need a restart or a rebuild.
@@ -90,7 +123,7 @@ overrides { prod { ... } } # per-environment overrides         (optional)
 |---|---|---|
 | `dag_id` | `"sales_daily"` | Defaults to the file name (or the key under `dags {}`) |
 | `schedule` | `"0 2 * * *"`, `"@daily"`, `"30m"`, `null` | `{ assets = ["s3://..."], mode = any }` for data-aware scheduling |
-| `start_date` / `end_date` | `"2026-12-01"`, `"2026-12-01T06:00:00"` | Interpreted in `timezone` |
+| `start_date` / `end_date` | `"2026-12-01"`, `"2026-12-01T06:00:00"` | Interpreted in `timezone`. `start_date` defaults to the one in `_defaults.conf` |
 | `timezone` | `"Asia/Kolkata"` | Default `UTC` |
 | `default_args` | `{ retries = 3, retry_delay = "5m", owner = "team" }` | Durations: `30s`, `5m`, `1h30m`, `2d` |
 | `params` | `{ load_mode = "incremental" }` | Use in tasks as `{{ params.load_mode }}`; can be overridden per run |
@@ -98,6 +131,11 @@ overrides { prod { ... } } # per-environment overrides         (optional)
 | `enabled` | `false` | Leaves the DAG out |
 
 ### Task config
+
+`type` is optional when the task has `bash_command` (bash), `python_callable` (python), `sql` (sql) or
+`trigger_dag_id` (trigger_dag). A task with no operator keys, like `done { }`, is an empty task.
+A plain string is a shell command: `say_hi = "echo hi"`. Set `type` explicitly for `branch`,
+`short_circuit`, sensors and aliases.
 
 ```hocon
 tasks {
@@ -149,7 +187,7 @@ from any number of configs. Any other argument can also take a function: prefix 
 
 ```hocon
 tasks { b { upstream = [a] } }                              # 1. on the task
-dependencies = ["start >> [extract, audit] >> load"]       # 2. chains, like Python
+dependencies = "start >> [extract, audit] >> load"         # 2. chains, like Python (one string or a list)
 tasks { x { upstream = [extract] } }                        # 3. a group, or a foreach base name, fans in from all its tasks
 ```
 
@@ -220,7 +258,7 @@ docker compose exec airflow-scheduler airflow dags test hello_world 2026-12-01  
 | Symptom | Fix |
 |---|---|
 | DAG missing in the UI | Run `cli validate`, then check `docker compose logs airflow-dag-processor` |
-| DAG tagged `config-error` | Open its *Docs*; it lists every problem with the task name |
+| DAG tagged `config-error` | Open its *Docs*; it lists every problem with the task name, usually with a "Did you mean …?" hint |
 | `Operator for 'x' is not installed` | Add the provider to `requirements.txt`, then `docker compose build && docker compose up -d` |
 | Branch skips everything | The branch function must return the full task_id, **with the group prefix** (`load.full_load`) |
 | Edits not picked up | Wait 30 s (`MIN_FILE_PROCESS_INTERVAL`). A new Python file in `include/` needs `docker compose restart airflow-dag-processor` |
